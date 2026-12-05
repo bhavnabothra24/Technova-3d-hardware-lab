@@ -1,0 +1,6 @@
+{
+  "name": "TECHNOVA – AI-Powered 3D Computer Hardware Learning Lab",
+  "description": "Explore computer hardware through interactive 3D models, exploded architecture views, virtual PC assembly, data-flow visualization, and a Gemini-powered AI Hardware Tutor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
