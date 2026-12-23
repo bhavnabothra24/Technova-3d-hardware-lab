@@ -7,10 +7,14 @@ import {
   Cpu,
   Home,
   Info,
+  LogIn,
+  LogOut,
+  MailCheck,
   Menu,
   MessageSquare,
   Pencil,
   Search,
+  UserPlus,
   Wrench,
   X,
 } from 'lucide-react';
@@ -21,6 +25,19 @@ import {
   type ComponentId,
 } from './data/hardwareData';
 import { api, type DashboardPayload } from './services/api';
+import {
+  buildEmptyDashboard,
+  deleteQuizResultInDb,
+  loadDashboardFromDb,
+  loadSampleDemoDataInDb,
+  recordComponentViewInDb,
+  resetUserProgressInDb,
+  saveAssemblyProgressInDb,
+  saveQuizResultInDb,
+  updateUserProfileInDb,
+  upsertTopicProgressInDb,
+} from './services/firestoreDb';
+import { useAuth } from './context/AuthContext';
 import { HomeDashboardPage, type NavSection } from './pages/HomeDashboardPage';
 import { HardwareLabPage } from './pages/HardwareLabPage';
 import { ComponentExplorerPage } from './pages/ComponentExplorerPage';
@@ -30,6 +47,9 @@ import { QuizPage } from './pages/QuizPage';
 import { ProgressPage } from './pages/ProgressPage';
 import { AboutPage } from './pages/AboutPage';
 import { EditProfileModal } from './components/EditProfileModal';
+import { GoogleSignInButton } from './components/GoogleSignInButton';
+import { AuthModal } from './components/AuthModal';
+import { getAuthProviderType, type AuthFormMode } from './utils/authErrors';
 
 const NAV_ITEMS: Array<{
   id: NavSection;
@@ -47,12 +67,27 @@ const NAV_ITEMS: Array<{
 ];
 
 export default function App() {
+  const {
+    user,
+    authReady,
+    signingIn,
+    authError,
+    signInWithGoogle,
+    resendVerificationEmail,
+    refreshAuthUser,
+    signOutUser,
+    clearAuthError,
+  } = useAuth();
+  const isVerifiedUser = Boolean(user && user.emailVerified);
+
   const [activeSection, setActiveSection] = useState<NavSection>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Global lab state synchronized with SQLite backend
+  // Global lab state synchronized with Firebase Cloud Firestore
+  const [aiConfigured, setAiConfigured] = useState(false);
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
   const [loadingDashboard, setLoadingDashboard] = useState(true);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [selected3DComponent, setSelected3DComponent] = useState<ComponentId | null>(null);
   const [selectedExplorerComponent, setSelectedExplorerComponent] = useState<ComponentId>('cpu');
   const [explorerTab, setExplorerTab] = useState<'components' | 'compare' | 'dataflow'>('components');
@@ -63,23 +98,50 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<AuthFormMode>('login');
+  const [verifyFeedback, setVerifyFeedback] = useState<string | null>(null);
   const searchRef = useRef<HTMLDivElement | null>(null);
   const notifRef = useRef<HTMLDivElement | null>(null);
 
+  // Fetch server-side Gemini health status once
+  useEffect(() => {
+    api
+      .getHealth()
+      .then((h) => setAiConfigured(Boolean(h.aiConfigured)))
+      .catch(() => setAiConfigured(false));
+  }, []);
+
   const refreshDashboard = useCallback(async () => {
+    if (!authReady) return;
+    setLoadingDashboard(true);
     try {
-      const data = await api.getDashboard();
+      if (!user || !user.emailVerified) {
+        setDashboard(buildEmptyDashboard(aiConfigured));
+        return;
+      }
+      const data = await loadDashboardFromDb(user, aiConfigured);
       setDashboard(data);
     } catch (err) {
-      console.error('Failed to refresh dashboard:', err);
+      console.error('Failed to load dashboard from Firestore:', err);
+      setSyncNotice('Unable to sync your Cloud Firestore data right now.');
     } finally {
       setLoadingDashboard(false);
     }
-  }, []);
+  }, [authReady, user, aiConfigured]);
 
   useEffect(() => {
     void refreshDashboard();
   }, [refreshDashboard]);
+
+  // Clear any sign-in banner once signed in and verified
+  useEffect(() => {
+    if (isVerifiedUser) {
+      setSyncNotice(null);
+      setVerifyFeedback(null);
+      clearAuthError();
+    }
+  }, [isVerifiedUser, clearAuthError]);
 
   // Close popovers on outside click
   useEffect(() => {
@@ -94,6 +156,33 @@ export default function App() {
     document.addEventListener('mousedown', onMouseDown);
     return () => document.removeEventListener('mousedown', onMouseDown);
   }, []);
+
+  const openAuthModal = useCallback(
+    (mode: AuthFormMode = 'login') => {
+      clearAuthError();
+      setAuthModalMode(mode);
+      setAuthModalOpen(true);
+      setMobileMenuOpen(false);
+    },
+    [clearAuthError],
+  );
+
+  const requireAuth = useCallback(
+    (actionLabel: string): boolean => {
+      if (isVerifiedUser) return true;
+      if (user && !user.emailVerified) {
+        setSyncNotice(`Verify your email address to ${actionLabel} permanently in Cloud Firestore.`);
+        setAuthModalMode('login');
+        setAuthModalOpen(true);
+        return false;
+      }
+      setSyncNotice(`Sign in or create an account to ${actionLabel} permanently in Cloud Firestore.`);
+      setAuthModalMode('login');
+      setAuthModalOpen(true);
+      return false;
+    },
+    [isVerifiedUser, user],
+  );
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -111,9 +200,39 @@ export default function App() {
     };
   }, [searchQuery]);
 
+  const handleGoogleSignIn = useCallback(async () => {
+    const result = await signInWithGoogle();
+    if (result.user) {
+      setSyncNotice(null);
+      setActiveSection('home');
+      setMobileMenuOpen(false);
+    }
+  }, [signInWithGoogle]);
+
   const notifications = useMemo(() => {
     const list: Array<{ id: string; title: string; detail: string; action: () => void }> = [];
     const stats = dashboard?.stats;
+    if (!user) {
+      list.push({
+        id: 'notif-signin',
+        title: 'Cloud Sync Available',
+        detail: 'Sign in with Email or Google to permanently save your quizzes, assembly steps, and AI tutor history.',
+        action: () => {
+          setNotificationsOpen(false);
+          openAuthModal('login');
+        },
+      });
+    } else if (!user.emailVerified) {
+      list.push({
+        id: 'notif-verify',
+        title: 'Verify Your Email Address',
+        detail: 'Confirm your inbox link to unlock permanent Cloud Firestore syncing.',
+        action: () => {
+          setNotificationsOpen(false);
+          openAuthModal('login');
+        },
+      });
+    }
     if (stats) {
       if (stats.assemblyCompletedSteps < 8) {
         list.push({
@@ -160,17 +279,24 @@ export default function App() {
       }
     }
     return list;
-  }, [dashboard]);
+  }, [dashboard, user, openAuthModal]);
 
   const handleNavigate = (section: NavSection) => {
     setActiveSection(section);
     setMobileMenuOpen(false);
   };
 
+  const trackComponentView = (id: ComponentId) => {
+    if (!isVerifiedUser || !user) return;
+    void recordComponentViewInDb(user.uid, id)
+      .then(() => refreshDashboard())
+      .catch((err) => console.error('Failed to record component view:', err));
+  };
+
   const handleSelect3DComponent = (id: ComponentId | null) => {
     setSelected3DComponent(id);
     if (id) {
-      void api.recordComponentView(id).then(() => refreshDashboard());
+      trackComponentView(id);
     }
   };
 
@@ -178,7 +304,7 @@ export default function App() {
     setSelected3DComponent(id);
     setActiveSection('lab3d');
     setMobileMenuOpen(false);
-    void api.recordComponentView(id).then(() => refreshDashboard());
+    trackComponentView(id);
   };
 
   const handleOpenExplorer = (id: ComponentId, tab: 'components' | 'compare' | 'dataflow' = 'components') => {
@@ -186,7 +312,7 @@ export default function App() {
     setExplorerTab(tab);
     setActiveSection('explorer');
     setMobileMenuOpen(false);
-    void api.recordComponentView(id).then(() => refreshDashboard());
+    trackComponentView(id);
   };
 
   const handleAskTutor = (prompt: string) => {
@@ -199,31 +325,75 @@ export default function App() {
     topicId: string,
     status: 'not_started' | 'in_progress' | 'completed',
   ) => {
-    await api.updateTopicProgress(topicId, status);
+    if (!requireAuth('update topic progress')) return;
+    await upsertTopicProgressInDb(user!.uid, topicId, status);
     await refreshDashboard();
   };
 
   const handleSaveAssembly = async (nextSteps: number[]) => {
-    await api.saveAssemblyProgress(nextSteps);
+    if (!requireAuth('save assembly progress')) return;
+    await saveAssemblyProgressInDb(user!.uid, nextSteps);
+    await refreshDashboard();
+  };
+
+  const handleSaveQuizResult = async (
+    topic: string,
+    difficulty: string,
+    score: number,
+    totalQuestions: number,
+  ) => {
+    if (!requireAuth('save quiz results')) return;
+    await saveQuizResultInDb(user!.uid, { topic, difficulty, score, totalQuestions, isDemo: false });
+    await refreshDashboard();
+  };
+
+  const handleDeleteQuizResult = async (quizId: string) => {
+    if (!requireAuth('delete quiz results')) return;
+    await deleteQuizResultInDb(user!.uid, quizId);
     await refreshDashboard();
   };
 
   const handleLoadSampleDemo = async () => {
-    await api.loadSampleDemoData();
+    if (!requireAuth('load sample demo data')) return;
+    await loadSampleDemoDataInDb(user!.uid);
     await refreshDashboard();
   };
 
   const handleResetProgress = async () => {
-    await api.resetProgress();
+    if (!requireAuth('reset progress')) return;
+    await resetUserProgressInDb(user!.uid);
     await refreshDashboard();
   };
 
   const handleSaveProfile = async (name: string, email: string) => {
-    await api.updateProfile(name, email);
+    if (!user || !user.emailVerified) {
+      throw new Error('Please sign in and verify your email first to save your profile.');
+    }
+    const provider = getAuthProviderType((user.providerData ?? []).map((p) => p.providerId));
+    await updateUserProfileInDb(user.uid, name, email, provider);
     await refreshDashboard();
   };
 
+  const handleQuickResendVerify = async () => {
+    const res = await resendVerificationEmail();
+    setVerifyFeedback(
+      res.ok ? 'Verification email sent. Check your inbox and spam folder.' : res.error || 'Could not send email.',
+    );
+  };
+
+  const handleQuickCheckVerify = async () => {
+    const isNowVerified = await refreshAuthUser();
+    if (isNowVerified) {
+      setVerifyFeedback(null);
+      setSyncNotice(null);
+      await refreshDashboard();
+    } else {
+      setVerifyFeedback('Not verified yet. Open the link in your email inbox, then try again.');
+    }
+  };
+
   const activeNavTitle = NAV_ITEMS.find((n) => n.id === activeSection)?.label ?? 'TECHNOVA';
+  const activeBanner = authError || syncNotice;
 
   return (
     <div className="flex min-h-screen bg-[#070B14] text-slate-100">
@@ -239,7 +409,7 @@ export default function App() {
       {/* Left Navigation Sidebar */}
       <aside
         aria-label="Main navigation"
-        className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-slate-800/90 bg-[#0A0F1D] transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-slate-800/90 bg-[#0A0F1D] transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:shrink-0 lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -292,39 +462,97 @@ export default function App() {
           })}
         </nav>
 
-        {/* Student Profile Area */}
-        <div className="border-t border-slate-800/90 p-4">
-          <div className="flex items-center gap-2.5 rounded-xl border border-slate-800/80 bg-[#0E1525] p-2.5">
-            <button
-              type="button"
-              onClick={() => setEditProfileOpen(true)}
-              className="flex min-w-0 flex-1 items-center gap-3 text-left transition-opacity hover:opacity-90"
-            >
-              <img
-                src={STUDENT_AVATAR_URL}
-                alt={dashboard?.user?.name || 'Guest Student'}
-                referrerPolicy="no-referrer"
-                className="h-9 w-9 shrink-0 rounded-lg object-cover"
-              />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-xs font-semibold text-white">
-                  {dashboard?.user?.name || 'Guest Student'}
-                </p>
-                <p className="truncate text-[11px] text-slate-400">
-                  {dashboard?.user?.email || 'student@technova.edu'}
-                </p>
+        {/* Student Profile / Google Auth Area */}
+        <div className="border-t border-slate-800/90 p-4 space-y-2">
+          {user ? (
+            <>
+              <div className="flex items-center gap-2.5 rounded-xl border border-slate-800/80 bg-[#0E1525] p-2.5">
+                <button
+                  type="button"
+                  onClick={() => setEditProfileOpen(true)}
+                  className="flex min-w-0 flex-1 items-center gap-3 text-left transition-opacity hover:opacity-90"
+                >
+                  <img
+                    src={user.photoURL || STUDENT_AVATAR_URL}
+                    alt={dashboard?.user?.name || 'Student'}
+                    referrerPolicy="no-referrer"
+                    className="h-9 w-9 shrink-0 rounded-lg object-cover"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-semibold text-white">
+                      {dashboard?.user?.name || user.displayName || 'Student'}
+                    </p>
+                    <p className="truncate text-[11px] text-slate-400">
+                      {dashboard?.user?.email || user.email || ''}
+                    </p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditProfileOpen(true)}
+                  aria-label="Edit student profile"
+                  title="Edit Profile"
+                  className="shrink-0 rounded-lg border border-slate-700/80 bg-slate-800/80 p-1.5 text-slate-300 transition-colors hover:border-blue-500/60 hover:text-white"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
               </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setEditProfileOpen(true)}
-              aria-label="Edit student profile"
-              title="Edit Profile"
-              className="shrink-0 rounded-lg border border-slate-700/80 bg-slate-800/80 p-1.5 text-slate-300 transition-colors hover:border-blue-500/60 hover:text-white"
-            >
-              <Pencil className="h-3.5 w-3.5" />
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => void signOutUser()}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-800 bg-[#0E1525] px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-700 hover:text-white"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign out
+              </button>
+            </>
+          ) : (
+            <div className="rounded-xl border border-slate-800/80 bg-[#0E1525] p-3">
+              <div className="flex items-center gap-2.5">
+                <img
+                  src={STUDENT_AVATAR_URL}
+                  alt="Guest Student"
+                  referrerPolicy="no-referrer"
+                  className="h-9 w-9 shrink-0 rounded-lg object-cover"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs font-semibold text-white">Guest Student</p>
+                  <p className="truncate text-[11px] text-slate-400">Cloud sync disabled</p>
+                </div>
+              </div>
+              <div className="mt-2.5 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('login')}
+                  disabled={!authReady}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-2.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-500 disabled:opacity-60"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('register')}
+                  disabled={!authReady}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-2 text-xs font-semibold text-slate-100 transition-colors hover:border-slate-600 hover:bg-slate-800 disabled:opacity-60"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  Register
+                </button>
+              </div>
+              <div className="my-2.5 flex items-center gap-2">
+                <span className="h-px flex-1 bg-slate-800" />
+                <span className="text-[10px] font-semibold tracking-wider text-slate-500">OR</span>
+                <span className="h-px flex-1 bg-slate-800" />
+              </div>
+              <GoogleSignInButton
+                onClick={() => void handleGoogleSignIn()}
+                loading={signingIn}
+                disabled={!authReady}
+                className="px-3 py-2 text-xs"
+              />
+            </div>
+          )}
         </div>
       </aside>
 
@@ -462,16 +690,130 @@ export default function App() {
               )}
             </div>
 
+            {/* Top Header Login / Account Control */}
+            {user ? (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setEditProfileOpen(true)}
+                  title="Edit student profile"
+                  className="flex items-center gap-2 rounded-lg border border-slate-800 bg-[#0E1525] px-2 py-1 text-xs font-medium text-slate-200 transition-colors hover:border-slate-700 hover:text-white"
+                >
+                  <img
+                    src={user.photoURL || STUDENT_AVATAR_URL}
+                    alt={dashboard?.user?.name || 'Student'}
+                    referrerPolicy="no-referrer"
+                    className="h-6 w-6 rounded-md object-cover"
+                  />
+                  <span className="hidden max-w-[110px] truncate md:inline">
+                    {dashboard?.user?.name?.split(' ')[0] || user.displayName?.split(' ')[0] || 'Student'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void signOutUser()}
+                  aria-label="Sign out"
+                  title="Sign out"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-800 bg-[#0E1525] text-slate-300 transition-colors hover:border-slate-700 hover:text-white"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('login')}
+                  disabled={!authReady}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0E1525] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:border-blue-500/60 hover:bg-slate-800/80 disabled:opacity-60 whitespace-nowrap"
+                >
+                  <LogIn className="h-3.5 w-3.5 text-blue-400" />
+                  Login
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('register')}
+                  disabled={!authReady}
+                  className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/80 px-3 py-1.5 text-xs font-semibold text-slate-100 transition-colors hover:border-slate-600 hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap"
+                >
+                  <UserPlus className="h-3.5 w-3.5 text-cyan-400" />
+                  Register
+                </button>
+              </div>
+            )}
+
             {/* Single Primary Header Action */}
             <button
               type="button"
               onClick={() => handleNavigate(activeSection === 'lab3d' ? 'tutor' : 'lab3d')}
-              className="rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-500 whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-500 whitespace-nowrap shrink-0"
             >
               {activeSection === 'lab3d' ? 'Ask AI Tutor' : '3D Hardware Lab'}
             </button>
           </div>
         </header>
+
+        {/* Unverified Email Banner */}
+        {user && !user.emailVerified && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100 sm:px-6">
+            <div className="flex items-center gap-2 min-w-0">
+              <MailCheck className="h-4 w-4 shrink-0 text-amber-300" />
+              <span className="truncate sm:whitespace-normal">
+                Verify <strong>{user.email}</strong> to enable permanent Cloud Firestore sync.
+                {verifyFeedback ? ` ${verifyFeedback}` : ''}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleQuickCheckVerify()}
+                disabled={signingIn}
+                className="rounded-lg bg-amber-500/20 px-2.5 py-1 text-xs font-semibold text-amber-100 hover:bg-amber-500/30 disabled:opacity-60"
+              >
+                I&apos;ve Verified
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleQuickResendVerify()}
+                disabled={signingIn}
+                className="rounded-lg border border-amber-400/30 px-2.5 py-1 text-xs font-medium text-amber-100 hover:bg-amber-500/15 disabled:opacity-60"
+              >
+                Resend
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Contextual Cloud Sync / Auth Notice */}
+        {activeBanner && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-500/30 bg-blue-500/10 px-4 py-2.5 text-xs text-blue-100 sm:px-6">
+            <span>{activeBanner}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              {!user && (
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('login')}
+                  disabled={!authReady}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-500 disabled:opacity-60"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  Login / Register
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSyncNotice(null);
+                  clearAuthError();
+                }}
+                aria-label="Dismiss notice"
+                className="rounded p-1 text-blue-200 hover:bg-blue-500/20 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Active View Content */}
         <main className="flex-1">
@@ -501,7 +843,7 @@ export default function App() {
               selectedComponentId={selectedExplorerComponent}
               onSelectComponent={(id) => {
                 setSelectedExplorerComponent(id);
-                void api.recordComponentView(id).then(() => refreshDashboard());
+                trackComponentView(id);
               }}
               initialTab={explorerTab}
               progressRecords={dashboard?.progressRecords ?? []}
@@ -518,6 +860,7 @@ export default function App() {
           {activeSection === 'assembly' && (
             <VirtualAssemblyPage
               completedSteps={dashboard?.assembly.completedSteps ?? []}
+              isAuthenticated={isVerifiedUser}
               onSaveProgress={handleSaveAssembly}
               onNavigateTo3D={() => handleNavigate('lab3d')}
             />
@@ -525,16 +868,19 @@ export default function App() {
 
           {activeSection === 'tutor' && (
             <AiTutorPage
+              userId={isVerifiedUser ? user!.uid : null}
               initialPrompt={pendingTutorPrompt}
               onConsumeInitialPrompt={() => setPendingTutorPrompt(null)}
-              aiConfigured={dashboard?.aiConfigured ?? false}
+              aiConfigured={dashboard?.aiConfigured ?? aiConfigured}
             />
           )}
 
           {activeSection === 'quizzes' && (
             <QuizPage
               quizHistory={dashboard?.quizHistory ?? []}
-              onQuizSaved={refreshDashboard}
+              isAuthenticated={isVerifiedUser}
+              onSaveQuizResult={handleSaveQuizResult}
+              onDeleteQuizResult={handleDeleteQuizResult}
               onAskTutorAboutMissed={handleAskTutor}
             />
           )}
@@ -554,10 +900,21 @@ export default function App() {
 
       <EditProfileModal
         open={editProfileOpen}
-        initialName={dashboard?.user?.name ?? 'Guest Student'}
-        initialEmail={dashboard?.user?.email ?? 'student@technova.edu'}
+        initialName={dashboard?.user?.name ?? user?.displayName ?? 'Student'}
+        initialEmail={dashboard?.user?.email ?? user?.email ?? ''}
         onClose={() => setEditProfileOpen(false)}
         onSave={handleSaveProfile}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        initialMode={authModalMode}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={() => {
+          setSyncNotice(null);
+          setActiveSection('home');
+          setMobileMenuOpen(false);
+        }}
       />
     </div>
   );

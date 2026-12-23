@@ -1,0 +1,315 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isEmailVerified() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 5
+        && email.size() <= 120
+        && email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$');
+    }
+
+    function isValidPhotoUrl(url) {
+      return url is string && url.size() <= 500 && url.matches('^(|https://.*)$');
+    }
+
+    function isValidTopicId(topicId) {
+      return topicId is string && topicId in [
+        'topic-cpu',
+        'topic-memory',
+        'topic-storage',
+        'topic-motherboard',
+        'topic-gpu',
+        'topic-power-thermal',
+        'topic-dataflow',
+        'topic-assembly'
+      ];
+    }
+
+    function isValidComponentId(componentId) {
+      return componentId is string && componentId in [
+        'motherboard',
+        'cpu',
+        'ram',
+        'gpu',
+        'ssd',
+        'hdd',
+        'psu',
+        'cooling_fan',
+        'cpu_cooler',
+        'case'
+      ];
+    }
+
+    // --- Entity Validation Blueprints (called on BOTH create & update; never uses existing()/diff()) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'profilePhoto', 'provider', 'sampleDemoActive', 'createdAt', 'lastLogin', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'profilePhoto', 'provider', 'sampleDemoActive', 'createdAt', 'lastLogin', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.fullName is string
+        && data.fullName.size() >= 2
+        && data.fullName.size() <= 80
+        && isValidEmail(data.email)
+        && isValidPhotoUrl(data.profilePhoto)
+        && data.provider in ['google', 'password']
+        && data.sampleDemoActive is bool
+        && data.createdAt is timestamp
+        && data.lastLogin is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTopicProgress(data, userId, topicId) {
+      return data.keys().hasAll(['ownerId', 'topicId', 'completionStatus', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'topicId', 'completionStatus', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.topicId is string
+        && data.topicId == topicId
+        && isValidTopicId(data.topicId)
+        && data.completionStatus in ['not_started', 'in_progress', 'completed']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuizResult(data, userId) {
+      return data.keys().hasAll(['ownerId', 'topic', 'difficulty', 'score', 'totalQuestions', 'isDemo', 'completedAt'])
+        && data.keys().hasOnly(['ownerId', 'topic', 'difficulty', 'score', 'totalQuestions', 'isDemo', 'completedAt'])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.topic is string
+        && data.topic.size() >= 1
+        && data.topic.size() <= 80
+        && data.difficulty in ['Beginner', 'Intermediate', 'Advanced']
+        && data.totalQuestions is int
+        && data.totalQuestions >= 1
+        && data.totalQuestions <= 50
+        && data.score is int
+        && data.score >= 0
+        && data.score <= data.totalQuestions
+        && data.isDemo is bool
+        && data.completedAt is timestamp;
+    }
+
+    function isValidAssemblyState(data, userId) {
+      return data.keys().hasAll(['ownerId', 'completedSteps', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'completedSteps', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.completedSteps is list
+        && data.completedSteps.size() <= 8
+        && data.completedSteps.hasOnly([1, 2, 3, 4, 5, 6, 7, 8])
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRecentComponent(data, userId, componentId) {
+      return data.keys().hasAll(['ownerId', 'componentId', 'viewedAt'])
+        && data.keys().hasOnly(['ownerId', 'componentId', 'viewedAt'])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.componentId is string
+        && data.componentId == componentId
+        && isValidComponentId(data.componentId)
+        && data.viewedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId) {
+      return data.keys().hasAll(['ownerId', 'question', 'response', 'isDemo', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'question', 'response', 'isDemo', 'createdAt'])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.question is string
+        && data.question.size() >= 1
+        && data.question.size() <= 1000
+        && data.response is string
+        && data.response.size() >= 1
+        && data.response.size() <= 12000
+        && data.isDemo is bool
+        && data.createdAt is timestamp;
+    }
+
+    // --- 1. Authenticated User Profile (Owner-only PII protection; list disabled) ---
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().lastLogin == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().provider == existing().provider
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action: Returning login timestamp sync (optionally fill missing photo)
+          (
+            incoming().lastLogin == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastLogin'])
+          ) ||
+          (
+            incoming().lastLogin == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastLogin', 'profilePhoto'])
+          ) ||
+          // Action: Edit fullName / email in profile modal
+          (
+            incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'updatedAt'])
+          ) ||
+          // Action: Toggle demo sample flag
+          (
+            incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['sampleDemoActive', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+    }
+
+    // --- 2. Curriculum Topic Progress ---
+    match /users/{userId}/topicProgress/{topicId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidTopicId(topicId);
+      allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidTopicId(topicId)
+        && isValidTopicProgress(incoming(), userId, topicId)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidTopicId(topicId)
+        && isValidTopicProgress(incoming(), userId, topicId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().topicId == existing().topicId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['completionStatus', 'updatedAt']);
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidTopicId(topicId);
+    }
+
+    // --- 3. Quiz Results (Append-Only; Delete Allowed) ---
+    match /users/{userId}/quizResults/{quizId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(quizId);
+      allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(quizId)
+        && isValidQuizResult(incoming(), userId)
+        && incoming().completedAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(quizId);
+    }
+
+    // --- 4. Virtual PC Assembly State ---
+    match /users/{userId}/assembly/{docId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId) && docId == 'state';
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && docId == 'state'
+        && isValidAssemblyState(incoming(), userId)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && docId == 'state'
+        && isValidAssemblyState(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['completedSteps', 'updatedAt']);
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId) && docId == 'state';
+    }
+
+    // --- 5. Recently Viewed Components ---
+    match /users/{userId}/recentComponents/{componentId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidComponentId(componentId);
+      allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidComponentId(componentId)
+        && isValidRecentComponent(incoming(), userId, componentId)
+        && incoming().viewedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidComponentId(componentId)
+        && isValidRecentComponent(incoming(), userId, componentId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().componentId == existing().componentId
+        && incoming().viewedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['viewedAt']);
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidComponentId(componentId);
+    }
+
+    // --- 6. AI Hardware Tutor Chat History (Append-Only; Delete Allowed) ---
+    match /users/{userId}/chatHistory/{messageId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(messageId);
+      allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(messageId)
+        && isValidChatMessage(incoming(), userId)
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(messageId);
+    }
+  }
+}

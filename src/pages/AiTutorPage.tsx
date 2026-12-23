@@ -9,15 +9,23 @@ import {
 } from 'lucide-react';
 import { HARDWARE_COMPONENTS, SUGGESTED_TUTOR_QUESTIONS } from '../data/hardwareData';
 import { api, type ChatHistoryItem } from '../services/api';
+import {
+  clearChatHistoryInDb,
+  deleteChatMessageInDb,
+  getChatHistoryFromDb,
+  saveChatMessageInDb,
+} from '../services/firestoreDb';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 
 interface AiTutorPageProps {
+  userId?: string | null;
   initialPrompt?: string | null;
   onConsumeInitialPrompt: () => void;
   aiConfigured: boolean;
 }
 
 export const AiTutorPage: React.FC<AiTutorPageProps> = ({
+  userId,
   initialPrompt,
   onConsumeInitialPrompt,
   aiConfigured,
@@ -37,13 +45,21 @@ export const AiTutorPage: React.FC<AiTutorPageProps> = ({
 
   useEffect(() => {
     let active = true;
-    api
-      .getChatHistory()
-      .then((res) => {
-        if (active) setMessages(res.history);
+    if (!userId) {
+      setMessages([]);
+      setLoadingHistory(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    setLoadingHistory(true);
+    getChatHistoryFromDb(userId)
+      .then((history) => {
+        if (active) setMessages(history);
       })
       .catch(() => {
-        if (active) setErrorMsg('Could not load saved conversation history.');
+        if (active) setErrorMsg('Could not load saved conversation history from Cloud Firestore.');
       })
       .finally(() => {
         if (active) setLoadingHistory(false);
@@ -51,7 +67,7 @@ export const AiTutorPage: React.FC<AiTutorPageProps> = ({
     return () => {
       active = false;
     };
-  }, []);
+  }, [userId]);
 
   useEffect(() => {
     scrollAnchorRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -69,18 +85,31 @@ export const AiTutorPage: React.FC<AiTutorPageProps> = ({
     setSending(true);
     setInput('');
     try {
-      const res = await api.sendTutorMessage(trimmed);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: res.id,
-          question: res.question,
-          response: res.response,
-          is_demo: res.mode === 'demo' ? 1 : 0,
-          created_at: res.created_at,
-        },
+      const historyTurns = messages.slice(-4).flatMap((row) => [
+        { role: 'user' as const, text: row.question },
+        { role: 'model' as const, text: row.response },
       ]);
-      setModeNotice(res.notice ?? null);
+      const res = await api.sendTutorMessage(trimmed, undefined, historyTurns);
+      let newItem: ChatHistoryItem = {
+        id: res.id,
+        question: res.question,
+        response: res.response,
+        is_demo: res.mode === 'demo' ? 1 : 0,
+        created_at: res.created_at,
+      };
+      if (userId) {
+        newItem = await saveChatMessageInDb(
+          userId,
+          res.question,
+          res.response,
+          res.mode === 'demo',
+        );
+      }
+      setMessages((prev) => [...prev, newItem]);
+      setModeNotice(
+        res.notice ??
+          (!userId ? 'Sign in with Google to save your AI tutor conversations permanently.' : null),
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to reach TECHNOVA AI Tutor.');
     } finally {
@@ -100,10 +129,24 @@ export const AiTutorPage: React.FC<AiTutorPageProps> = ({
   const handleClear = async () => {
     setErrorMsg(null);
     try {
-      await api.clearChatHistory();
+      if (userId) {
+        await clearChatHistoryInDb(userId);
+      }
       setMessages([]);
     } catch {
       setErrorMsg('Failed to clear conversation history.');
+    }
+  };
+
+  const handleDeleteMessage = async (messageId: string | number) => {
+    setErrorMsg(null);
+    try {
+      if (userId) {
+        await deleteChatMessageInDb(userId, String(messageId));
+      }
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+    } catch {
+      setErrorMsg('Failed to delete message.');
     }
   };
 
@@ -179,9 +222,20 @@ export const AiTutorPage: React.FC<AiTutorPageProps> = ({
                       <Bot className="h-4 w-4" />
                     </div>
                     <div className="min-w-0 flex-1 rounded-2xl rounded-tl-sm border border-slate-800 bg-[#090E1A] p-4">
-                      <div className="mb-2 flex items-center justify-between text-[11px] text-slate-500">
+                      <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-slate-500">
                         <span className="font-semibold text-cyan-400">TECHNOVA AI TUTOR</span>
-                        <span>{item.is_demo ? 'Demo Mode Educational Guide' : 'Live Gemini Response'}</span>
+                        <div className="flex items-center gap-2">
+                          <span>{item.is_demo ? 'Demo Mode Educational Guide' : 'Live Gemini Response'}</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteMessage(item.id)}
+                            aria-label="Delete conversation entry"
+                            title="Delete message"
+                            className="rounded p-0.5 text-slate-500 transition-colors hover:bg-rose-500/15 hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
                       </div>
                       <MarkdownRenderer content={item.response} />
                     </div>

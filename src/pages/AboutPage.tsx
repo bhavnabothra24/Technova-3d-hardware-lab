@@ -15,7 +15,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
     'Provide a Gemini-powered AI Hardware Tutor with structured explanations and revision notes.',
     'Enable guided 8-step virtual PC assembly with hardware compatibility validation.',
     'Evaluate student mastery with AI-generated and curated multi-format quizzes.',
-    'Track persistent learning analytics and quiz performance in a relational SQLite database.',
+    'Track persistent learning analytics and quiz performance in Firebase Cloud Firestore.',
   ];
 
   const architectureLayers = [
@@ -27,7 +27,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
     {
       title: 'Backend API & Persistence',
       icon: Database,
-      items: ['Node.js + Express REST API (adapted for AI Studio runtime)', 'Persistent SQLite database (node:sqlite) with 7 core relational tables', 'Prepared parameterized queries and strict request validation', 'Clean repository abstraction ready for PostgreSQL migration'],
+      items: ['Firebase Cloud Firestore permanent NoSQL database', 'Firebase Google Authentication with per-user data isolation', 'Hardened Firestore security rules with schema & size validation', 'Node.js + Express server-side Gemini AI proxy'],
     },
     {
       title: 'Artificial Intelligence Engine',
@@ -123,13 +123,13 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
           <div className="rounded-2xl border border-slate-800/90 bg-[#0E1525] p-6">
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-5 w-5 text-emerald-400" />
-              <h2 className="text-base font-semibold text-white">Database Schema (SQLite)</h2>
+              <h2 className="text-base font-semibold text-white">Database Schema (Cloud Firestore)</h2>
             </div>
             <p className="mt-2 text-xs leading-relaxed text-slate-400">
-              Normalized relational tables stored locally in <code className="font-mono text-cyan-300">data/technova.db</code>:
+              Private per-user collections stored permanently under <code className="font-mono text-cyan-300">users/{'{uid}'}</code>:
             </p>
             <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-xs text-slate-200">
-              {['users', 'components', 'topics', 'quiz_results', 'learning_progress', 'chat_history', 'assembly_progress', 'recent_components'].map(
+              {['users/{uid}', 'topicProgress', 'quizResults', 'assembly/state', 'recentComponents', 'chatHistory'].map(
                 (tbl) => (
                   <div key={tbl} className="rounded-lg border border-slate-800 bg-[#090E1A] px-3 py-2">
                     {tbl}

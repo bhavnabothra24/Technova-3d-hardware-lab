@@ -1,0 +1,249 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile document keyed by Firebase Auth UID at users/{userId} (strictly owner-only read/write).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Editable display name shown in the dashboard and sidebar."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$",
+          "description": "User email address (PII, strictly owner-only)."
+        },
+        "profilePhoto": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^(|https://.*)$",
+          "description": "Google profile photo URL (https:// only) or empty string."
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["google", "password"],
+          "description": "Authentication provider identifier."
+        },
+        "sampleDemoActive": {
+          "type": "boolean",
+          "description": "True when the user explicitly loaded sample demo records."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp set on first Google sign-in."
+        },
+        "lastLogin": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on every Google sign-in."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on profile or flag edits."
+        }
+      },
+      "required": ["uid", "fullName", "email", "profilePhoto", "provider", "sampleDemoActive", "createdAt", "lastLogin", "updatedAt"]
+    },
+    "TopicProgress": {
+      "title": "TopicProgress",
+      "description": "Completion state for a single hardware curriculum topic.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "topicId": {
+          "type": "string",
+          "enum": [
+            "topic-cpu",
+            "topic-memory",
+            "topic-storage",
+            "topic-motherboard",
+            "topic-gpu",
+            "topic-power-thermal",
+            "topic-dataflow",
+            "topic-assembly"
+          ]
+        },
+        "completionStatus": {
+          "type": "string",
+          "enum": ["not_started", "in_progress", "completed"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "topicId", "completionStatus", "updatedAt"]
+    },
+    "QuizResult": {
+      "title": "QuizResult",
+      "description": "Append-only record of a completed hardware quiz attempt.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["Beginner", "Intermediate", "Advanced"]
+        },
+        "score": {
+          "type": "number",
+          "description": "Integer score between 0 and totalQuestions."
+        },
+        "totalQuestions": {
+          "type": "number",
+          "description": "Integer count of questions between 1 and 50."
+        },
+        "isDemo": {
+          "type": "boolean",
+          "description": "True when seeded via Load Sample Demo Data."
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "topic", "difficulty", "score", "totalQuestions", "isDemo", "completedAt"]
+    },
+    "AssemblyState": {
+      "title": "AssemblyState",
+      "description": "Current completed step numbers (1–8) for the virtual PC assembly lab.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "completedSteps": {
+          "type": "array",
+          "description": "Unique integer step numbers in [1..8], max 8 items."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "completedSteps", "updatedAt"]
+    },
+    "RecentComponent": {
+      "title": "RecentComponent",
+      "description": "Tracks when a student most recently viewed one of the 10 hardware components.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "componentId": {
+          "type": "string",
+          "enum": [
+            "motherboard",
+            "cpu",
+            "ram",
+            "gpu",
+            "ssd",
+            "hdd",
+            "psu",
+            "cooling_fan",
+            "cpu_cooler",
+            "case"
+          ]
+        },
+        "viewedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "componentId", "viewedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Append-only AI Hardware Tutor exchange saved to the user's private history.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "response": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12000
+        },
+        "isDemo": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "question", "response", "isDemo", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile document keyed by UID containing fullName, email, profilePhoto, provider, createdAt, lastLogin, updatedAt, and sampleDemoActive; strictly owner-only."
+    },
+    "/users/{userId}/topicProgress/{topicId}": {
+      "schema": { "$ref": "#/entities/TopicProgress" },
+      "description": "Per-topic curriculum completion progress owned strictly by userId."
+    },
+    "/users/{userId}/quizResults/{quizId}": {
+      "schema": { "$ref": "#/entities/QuizResult" },
+      "description": "Append-only quiz attempt records owned strictly by userId; supports create, read, list, delete."
+    },
+    "/users/{userId}/assembly/state": {
+      "schema": { "$ref": "#/entities/AssemblyState" },
+      "description": "Singleton virtual PC assembly state document (completedSteps 1–8) owned strictly by userId."
+    },
+    "/users/{userId}/recentComponents/{componentId}": {
+      "schema": { "$ref": "#/entities/RecentComponent" },
+      "description": "Recently inspected hardware components owned strictly by userId."
+    },
+    "/users/{userId}/chatHistory/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Append-only AI Hardware Tutor conversation turns owned strictly by userId."
+    }
+  }
+}

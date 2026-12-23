@@ -137,7 +137,7 @@ export const HomeDashboardPage: React.FC<HomeDashboardPageProps> = ({
         </div>
       </section>
 
-      {/* Full-Width 4-Column KPI Strip (Real SQLite stats) */}
+      {/* Full-Width 4-Column KPI Strip (Live Cloud Firestore stats) */}
       <section aria-label="Learning overview metrics">
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <div className="rounded-xl border border-slate-800/90 bg-[#0E1525] p-5">

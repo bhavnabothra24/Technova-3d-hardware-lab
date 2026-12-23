@@ -17,7 +17,7 @@ export interface QuizGradeSummary {
 }
 
 export interface QuizHistoryRecord {
-  id: number;
+  id: string | number;
   topic: string;
   difficulty: string;
   score: number;

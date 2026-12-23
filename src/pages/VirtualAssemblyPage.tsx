@@ -20,12 +20,14 @@ import {
 
 interface VirtualAssemblyPageProps {
   completedSteps: number[];
+  isAuthenticated?: boolean;
   onSaveProgress: (nextSteps: number[]) => Promise<void>;
   onNavigateTo3D: () => void;
 }
 
 export const VirtualAssemblyPage: React.FC<VirtualAssemblyPageProps> = ({
   completedSteps,
+  isAuthenticated = false,
   onSaveProgress,
   onNavigateTo3D,
 }) => {
@@ -92,7 +94,13 @@ export const VirtualAssemblyPage: React.FC<VirtualAssemblyPageProps> = ({
             <p className="font-mono text-sm font-semibold text-white tabular-nums">
               {completedSteps.length} / {ASSEMBLY_STEPS.length} Steps ({progressPct}%)
             </p>
-            <p className="text-xs text-slate-400">{saving ? 'Saving progress…' : 'Saved to lab database'}</p>
+            <p className="text-xs text-slate-400">
+              {saving
+                ? 'Saving progress…'
+                : isAuthenticated
+                  ? 'Saved to Cloud Firestore'
+                  : 'Sign in with Google to save'}
+            </p>
           </div>
           <button
             type="button"

@@ -7,6 +7,7 @@ import {
   ClipboardCheck,
   MessageSquare,
   RotateCcw,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import type { QuizQuestion } from '../data/hardwareData';
@@ -15,7 +16,14 @@ import { gradeQuizAnswers, type QuizGradeSummary, type QuizHistoryRecord } from 
 
 interface QuizPageProps {
   quizHistory: QuizHistoryRecord[];
-  onQuizSaved: () => Promise<void>;
+  isAuthenticated: boolean;
+  onSaveQuizResult: (
+    topic: string,
+    difficulty: string,
+    score: number,
+    totalQuestions: number,
+  ) => Promise<void>;
+  onDeleteQuizResult: (quizId: string) => Promise<void>;
   onAskTutorAboutMissed: (questionPrompt: string) => void;
 }
 
@@ -36,7 +44,9 @@ const DIFFICULTIES: Array<'Beginner' | 'Intermediate' | 'Advanced'> = [
 
 export const QuizPage: React.FC<QuizPageProps> = ({
   quizHistory,
-  onQuizSaved,
+  isAuthenticated,
+  onSaveQuizResult,
+  onDeleteQuizResult,
   onAskTutorAboutMissed,
 }) => {
   const [topic, setTopic] = useState<string>('All Topics');
@@ -100,12 +110,19 @@ export const QuizPage: React.FC<QuizPageProps> = ({
 
     const graded = gradeQuizAnswers(questions, selectedAnswers);
     setSummary(graded);
+    if (!isAuthenticated) {
+      setErrorMsg('Quiz graded! Sign in with Google to save your score permanently to Cloud Firestore.');
+      return;
+    }
     setSubmitting(true);
     try {
-      await api.submitQuiz(topic, difficulty, graded.score, graded.totalQuestions);
-      await onQuizSaved();
-    } catch {
-      setErrorMsg('Quiz graded, but saving to history encountered a server error.');
+      await onSaveQuizResult(topic, difficulty, graded.score, graded.totalQuestions);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Quiz graded, but saving to Cloud Firestore encountered an error.',
+      );
     } finally {
       setSubmitting(false);
     }
@@ -426,25 +443,42 @@ export const QuizPage: React.FC<QuizPageProps> = ({
         {/* Right Sidebar: Persistent Saved Quiz History */}
         <aside className="rounded-2xl border border-slate-800/90 bg-[#0E1525] p-5 lg:col-span-4">
           <h2 className="text-base font-semibold text-white">Saved Quiz History</h2>
-          <p className="mt-1 text-xs text-slate-400">Stored persistently in your SQLite lab database.</p>
+          <p className="mt-1 text-xs text-slate-400">
+            {isAuthenticated
+              ? 'Stored permanently in Firebase Cloud Firestore.'
+              : 'Sign in with Google to save and view your quiz history.'}
+          </p>
 
           {quizHistory.length > 0 ? (
             <ul className="mt-4 divide-y divide-slate-800/80">
               {quizHistory.slice(0, 10).map((item) => {
                 const pct = item.total_questions > 0 ? Math.round((item.score / item.total_questions) * 100) : 0;
                 return (
-                  <li key={item.id} className="flex items-center justify-between gap-3 py-3">
+                  <li key={item.id} className="flex items-center justify-between gap-2 py-3">
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium text-slate-100">{item.topic}</p>
                       <p className="text-xs text-slate-500">
                         {item.difficulty} · {new Date(item.completed_at).toLocaleDateString()}
                       </p>
                     </div>
-                    <div className="shrink-0 text-right font-mono tabular-nums">
-                      <p className="text-sm font-semibold text-cyan-300">{pct}%</p>
-                      <p className="text-[11px] text-slate-500">
-                        {item.score}/{item.total_questions}
-                      </p>
+                    <div className="flex shrink-0 items-center gap-2.5">
+                      <div className="text-right font-mono tabular-nums">
+                        <p className="text-sm font-semibold text-cyan-300">{pct}%</p>
+                        <p className="text-[11px] text-slate-500">
+                          {item.score}/{item.total_questions}
+                        </p>
+                      </div>
+                      {isAuthenticated && (
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteQuizResult(String(item.id))}
+                          aria-label={`Delete ${item.topic} quiz result`}
+                          title="Delete quiz result"
+                          className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-rose-500/15 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </li>
                 );

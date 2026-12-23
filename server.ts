@@ -296,17 +296,27 @@ async function startServer() {
   });
 
   app.post('/api/ai/chat', async (req: Request, res: Response) => {
-    const { question, contextComponent } = req.body ?? {};
+    const { question, contextComponent, history } = req.body ?? {};
     if (typeof question !== 'string' || !question.trim()) {
       res.status(400).json({ error: 'Please enter a hardware question.' });
       return;
     }
     const cleanQuestion = question.trim().slice(0, 1000);
-    const existing = getChatHistory();
-    const historyTurns = existing.slice(-4).flatMap((row) => [
-      { role: 'user' as const, text: row.question },
-      { role: 'model' as const, text: row.response },
-    ]);
+    const historyTurns: Array<{ role: 'user' | 'model'; text: string }> = Array.isArray(history)
+      ? history
+          .slice(-8)
+          .filter(
+            (turn): turn is { role: 'user' | 'model'; text: string } =>
+              Boolean(turn) &&
+              (turn.role === 'user' || turn.role === 'model') &&
+              typeof turn.text === 'string' &&
+              turn.text.trim().length > 0,
+          )
+          .map((turn) => ({
+            role: turn.role,
+            text: turn.text.trim().slice(0, 4000),
+          }))
+      : [];
 
     const result = await askTutorChat({
       question: cleanQuestion,
@@ -314,14 +324,13 @@ async function startServer() {
       contextComponent: typeof contextComponent === 'string' ? contextComponent.slice(0, 80) : undefined,
     });
 
-    const savedRow = saveChatMessage(cleanQuestion, result.answer, result.mode === 'demo');
     res.json({
-      id: savedRow.id,
-      question: savedRow.question,
-      response: savedRow.response,
+      id: `msg-${Date.now()}`,
+      question: cleanQuestion,
+      response: result.answer,
       mode: result.mode,
       notice: result.notice,
-      created_at: savedRow.created_at,
+      created_at: new Date().toISOString(),
     });
   });
 
