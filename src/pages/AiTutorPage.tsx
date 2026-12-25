@@ -22,6 +22,7 @@ interface AiTutorPageProps {
   initialPrompt?: string | null;
   onConsumeInitialPrompt: () => void;
   aiConfigured: boolean;
+  onPromptSubmitted?: () => void;
 }
 
 export const AiTutorPage: React.FC<AiTutorPageProps> = ({
@@ -29,6 +30,7 @@ export const AiTutorPage: React.FC<AiTutorPageProps> = ({
   initialPrompt,
   onConsumeInitialPrompt,
   aiConfigured,
+  onPromptSubmitted,
 }) => {
   const [messages, setMessages] = useState<ChatHistoryItem[]>([]);
   const [input, setInput] = useState('');
@@ -106,9 +108,10 @@ export const AiTutorPage: React.FC<AiTutorPageProps> = ({
         );
       }
       setMessages((prev) => [...prev, newItem]);
+      onPromptSubmitted?.();
       setModeNotice(
         res.notice ??
-          (!userId ? 'Sign in with Google to save your AI tutor conversations permanently.' : null),
+          (!userId ? 'Sign in to save your AI tutor conversations permanently.' : null),
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to reach TECHNOVA AI Tutor.');

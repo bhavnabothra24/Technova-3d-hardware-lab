@@ -20,7 +20,8 @@ export type NavSection =
   | 'tutor'
   | 'quizzes'
   | 'progress'
-  | 'about';
+  | 'about'
+  | 'admin';
 
 interface HomeDashboardPageProps {
   dashboard: DashboardPayload | null;

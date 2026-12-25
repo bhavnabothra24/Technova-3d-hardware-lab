@@ -14,6 +14,7 @@ import {
 import { auth, googleProvider } from '../firebase';
 import { mapFirebaseAuthError } from '../utils/authErrors';
 import { ensureUserProfile } from '../services/firestoreDb';
+import { checkIsUserAdmin, recordLoginEvent } from '../services/analyticsDb';
 
 interface AuthActionResult {
   user: User | null;
@@ -23,6 +24,7 @@ interface AuthActionResult {
 
 interface AuthContextValue {
   user: User | null;
+  isAdmin: boolean;
   authReady: boolean;
   signingIn: boolean;
   authError: string | null;
@@ -44,25 +46,43 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const inFlightRef = useRef(false);
+  const pendingRegisterEventRef = useRef(false);
 
   useEffect(() => {
+    let active = true;
     const unsubscribe = onAuthStateChanged(
       auth,
       (firebaseUser) => {
         setUser(firebaseUser);
         setAuthReady(true);
+        if (!firebaseUser || !firebaseUser.emailVerified) {
+          setIsAdmin(false);
+          return;
+        }
+        void checkIsUserAdmin(firebaseUser)
+          .then((admin) => {
+            if (active) setIsAdmin(admin);
+          })
+          .catch(() => {
+            if (active) setIsAdmin(false);
+          });
       },
       (err) => {
         console.error('Auth state observer error:', err);
         setAuthError(mapFirebaseAuthError(err));
+        setIsAdmin(false);
         setAuthReady(true);
       },
     );
-    return unsubscribe;
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
   const signInWithGoogle = useCallback(async (): Promise<AuthActionResult> => {
@@ -73,6 +93,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       await ensureUserProfile(cred.user, { recordLogin: true });
+      const isNewGoogleUser =
+        Boolean(cred.user.metadata.creationTime) &&
+        cred.user.metadata.creationTime === cred.user.metadata.lastSignInTime;
+      void recordLoginEvent(cred.user, isNewGoogleUser ? 'register' : 'login', {
+        providerOverride: 'google',
+        force: true,
+      });
       return { user: cred.user, error: null };
     } catch (err) {
       const msg = mapFirebaseAuthError(err);
@@ -94,6 +121,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
         if (cred.user.emailVerified) {
           await ensureUserProfile(cred.user, { recordLogin: true });
+          void recordLoginEvent(cred.user, 'login', {
+            providerOverride: 'password',
+            force: true,
+          });
           return { user: cred.user, error: null, needsVerification: false };
         }
         return { user: cred.user, error: null, needsVerification: true };
@@ -118,10 +149,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
         await updateProfile(cred.user, { displayName: fullName.trim().slice(0, 80) });
-        try {
-          await sendEmailVerification(cred.user);
-        } catch (verifyErr) {
-          console.warn('Could not send verification email automatically:', verifyErr);
+        if (cred.user.emailVerified) {
+          await ensureUserProfile(cred.user, { recordLogin: true });
+          void recordLoginEvent(cred.user, 'register', {
+            providerOverride: 'password',
+            force: true,
+          });
+        } else {
+          pendingRegisterEventRef.current = true;
+          try {
+            await sendEmailVerification(cred.user);
+          } catch (verifyErr) {
+            console.warn('Could not send verification email automatically:', verifyErr);
+          }
         }
         setUser(auth.currentUser ?? cred.user);
         return { user: cred.user, error: null, needsVerification: !cred.user.emailVerified };
@@ -177,6 +217,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(auth.currentUser);
       if (current.emailVerified) {
         await ensureUserProfile(current, { recordLogin: true });
+        const admin = await checkIsUserAdmin(current);
+        setIsAdmin(admin);
+        const eventType = pendingRegisterEventRef.current ? 'register' : 'login';
+        pendingRegisterEventRef.current = false;
+        void recordLoginEvent(current, eventType, { force: true });
         return true;
       }
       return false;
@@ -188,7 +233,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signOutUser = useCallback(async () => {
     setAuthError(null);
+    const current = auth.currentUser;
     try {
+      if (current?.emailVerified) {
+        await recordLoginEvent(current, 'logout', { force: true });
+      }
+      setIsAdmin(false);
+      pendingRegisterEventRef.current = false;
       await signOut(auth);
     } catch (err) {
       setAuthError(mapFirebaseAuthError(err));
@@ -201,6 +252,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     <AuthContext.Provider
       value={{
         user,
+        isAdmin,
         authReady,
         signingIn,
         authError,

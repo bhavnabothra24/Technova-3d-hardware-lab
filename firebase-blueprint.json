@@ -44,12 +44,12 @@
         "createdAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Immutable server timestamp set on first Google sign-in."
+          "description": "Immutable server timestamp set on first sign-in."
         },
         "lastLogin": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp updated on every Google sign-in."
+          "description": "Server timestamp updated on every sign-in."
         },
         "updatedAt": {
           "type": "string",
@@ -218,12 +218,221 @@
         }
       },
       "required": ["ownerId", "question", "response", "isDemo", "createdAt"]
+    },
+    "LoginEvent": {
+      "title": "LoginEvent",
+      "description": "Append-only login, registration, and logout history stored per user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["google", "password"]
+        },
+        "eventType": {
+          "type": "string",
+          "enum": ["login", "register", "logout"]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "userAgent": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 250
+        },
+        "deviceType": {
+          "type": "string",
+          "enum": ["desktop", "mobile", "tablet"]
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": ["uid", "email", "provider", "eventType", "timestamp", "userAgent", "deviceType", "country", "region"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Append-only user and guest learning/lab activity stream (no raw IP addresses).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Authenticated user UID or null for guests."
+        },
+        "isAuthenticated": {
+          "type": "boolean"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "page_view",
+            "lab_entered",
+            "component_explored",
+            "topic_studied",
+            "assembly_step",
+            "quiz_completed",
+            "ai_tutor_prompt"
+          ]
+        },
+        "route": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "componentId": {
+          "type": "string",
+          "description": "Hardware component ID or null."
+        },
+        "topicId": {
+          "type": "string",
+          "description": "Topic ID or null."
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": ["uid", "isAuthenticated", "sessionId", "action", "route", "componentId", "topicId", "timestamp", "country", "region"]
+    },
+    "VisitorSession": {
+      "title": "VisitorSession",
+      "description": "Deduplicated visitor session summary with privacy-safe country/region and referrer origin.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "firstSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "pageViewsCount": {
+          "type": "number"
+        },
+        "lastRoute": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "uid": {
+          "type": "string",
+          "description": "Linked authenticated UID or null for guests."
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "referrer": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        }
+      },
+      "required": ["sessionId", "firstSeenAt", "lastSeenAt", "pageViewsCount", "lastRoute", "uid", "country", "region", "referrer"]
+    },
+    "DailyStats": {
+      "title": "DailyStats",
+      "description": "Daily aggregated view, session, login, country, and region counters keyed by YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "dateKey": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "totalViews": {
+          "type": "number"
+        },
+        "uniqueSessions": {
+          "type": "number"
+        },
+        "loggedInViews": {
+          "type": "number"
+        },
+        "loginCount": {
+          "type": "number"
+        },
+        "byCountry": {
+          "type": "object"
+        },
+        "byRegion": {
+          "type": "object"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["dateKey", "totalViews", "uniqueSessions", "loggedInViews", "loginCount", "byCountry", "byRegion", "updatedAt"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Read-only admin allowlist record keyed by Firebase Auth UID (managed via Firebase Console).",
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "admin"]
+        }
+      },
+      "required": ["active", "role"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Authenticated user profile document keyed by UID containing fullName, email, profilePhoto, provider, createdAt, lastLogin, updatedAt, and sampleDemoActive; strictly owner-only."
+      "description": "Authenticated user profile document keyed by UID; strictly owner-only."
     },
     "/users/{userId}/topicProgress/{topicId}": {
       "schema": { "$ref": "#/entities/TopicProgress" },
@@ -231,11 +440,11 @@
     },
     "/users/{userId}/quizResults/{quizId}": {
       "schema": { "$ref": "#/entities/QuizResult" },
-      "description": "Append-only quiz attempt records owned strictly by userId; supports create, read, list, delete."
+      "description": "Append-only quiz attempt records owned strictly by userId."
     },
     "/users/{userId}/assembly/state": {
       "schema": { "$ref": "#/entities/AssemblyState" },
-      "description": "Singleton virtual PC assembly state document (completedSteps 1–8) owned strictly by userId."
+      "description": "Singleton virtual PC assembly state document owned strictly by userId."
     },
     "/users/{userId}/recentComponents/{componentId}": {
       "schema": { "$ref": "#/entities/RecentComponent" },
@@ -244,6 +453,26 @@
     "/users/{userId}/chatHistory/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
       "description": "Append-only AI Hardware Tutor conversation turns owned strictly by userId."
+    },
+    "/users/{userId}/loginEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/LoginEvent" },
+      "description": "Append-only login, registration, and logout audit history; readable by owner and admins."
+    },
+    "/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Append-only user and guest learning/lab activity stream; admin read-only."
+    },
+    "/visitorSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/VisitorSession" },
+      "description": "Deduplicated visitor sessions with country/region breakdown; admin read-only."
+    },
+    "/dailyStats/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyStats" },
+      "description": "Aggregated daily counters by country and state/region; admin read-only."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Server/Console-managed admin access records; client writes disabled."
     }
   }
 }

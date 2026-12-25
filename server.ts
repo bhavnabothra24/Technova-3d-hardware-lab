@@ -9,33 +9,63 @@ import {
   LEARNING_TOPICS,
   getComponentById,
 } from './src/data/hardwareData';
-import { computeLearningStats } from './src/utils/quizLogic';
-import { validateProfileInput } from './src/utils/profileValidation';
-import {
-  clearChatHistory,
-  getAssemblyProgress,
-  getChatHistory,
-  getIsSampleDataLoaded,
-  getProgressList,
-  getQuizHistory,
-  getRecentComponentIds,
-  getUser,
-  loadSampleDemoProgress,
-  recordRecentComponent,
-  resetUserProgress,
-  saveAssemblyProgress,
-  saveChatMessage,
-  saveQuizResult,
-  updateUserProfile,
-  upsertTopicProgress,
-} from './server/db';
 import { askTutorChat, explainHardwareConcept, generateAIQuiz } from './server/gemini';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
+function readHeader(req: Request, name: string): string {
+  const value = req.headers[name.toLowerCase()];
+  if (typeof value === 'string') return value.trim();
+  if (Array.isArray(value) && typeof value[0] === 'string') return value[0].trim();
+  return '';
+}
+
+function sanitizeGeoValue(raw: string): string {
+  const cleaned = raw.replace(/[\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (!cleaned || cleaned.toUpperCase() === 'XX' || cleaned.toUpperCase() === 'T1' || cleaned === '?') {
+    return 'Unknown';
+  }
+  try {
+    return decodeURIComponent(cleaned).slice(0, 80) || 'Unknown';
+  } catch {
+    return cleaned;
+  }
+}
+
+function resolveEdgeGeo(req: Request): { country: string; region: string; source: 'header' | 'none' } {
+  const countryCandidates = [
+    readHeader(req, 'cf-ipcountry'),
+    readHeader(req, 'x-vercel-ip-country'),
+    readHeader(req, 'x-appengine-country'),
+    readHeader(req, 'cloudfront-viewer-country'),
+    readHeader(req, 'x-geo-country'),
+  ];
+  const regionCandidates = [
+    readHeader(req, 'cf-region'),
+    readHeader(req, 'x-vercel-ip-country-region'),
+    readHeader(req, 'x-appengine-region'),
+    readHeader(req, 'cloudfront-viewer-country-region'),
+    readHeader(req, 'x-geo-region'),
+  ];
+
+  const rawCountry = countryCandidates.find((v) => v && v.toUpperCase() !== 'XX' && v.toUpperCase() !== 'T1') || '';
+  const rawRegion = regionCandidates.find((v) => Boolean(v)) || '';
+
+  if (!rawCountry) {
+    return { country: 'Unknown', region: 'Unknown', source: 'none' };
+  }
+
+  return {
+    country: sanitizeGeoValue(rawCountry),
+    region: rawRegion ? sanitizeGeoValue(rawRegion) : 'Unknown',
+    source: 'header',
+  };
+}
+
 async function startServer() {
   const app = express();
+  app.set('trust proxy', true);
   app.use(express.json({ limit: '1mb' }));
 
   // Health check
@@ -43,32 +73,17 @@ async function startServer() {
     res.json({
       status: 'ok',
       aiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
+      storage: 'firestore',
     });
   });
 
-  // User Profile
-  app.get('/api/user/profile', (_req: Request, res: Response) => {
-    const user = getUser();
-    if (!user) {
-      res.status(404).json({ error: 'Student profile not found.' });
-      return;
-    }
-    res.json({ user });
+  // Privacy-safe edge geo lookup (never returns or stores raw IP addresses)
+  app.get('/api/analytics/geo', (req: Request, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(resolveEdgeGeo(req));
   });
 
-  app.put('/api/user/profile', (req: Request, res: Response) => {
-    const { name, email } = req.body ?? {};
-    const validation = validateProfileInput(name, email);
-    if (!validation.valid) {
-      const firstError = validation.errors.name || validation.errors.email || 'Invalid profile input.';
-      res.status(400).json({ error: firstError, errors: validation.errors });
-      return;
-    }
-    const updated = updateUserProfile(validation.name, validation.email);
-    res.json({ user: updated });
-  });
-
-  // 1. Hardware Components
+  // 1. Hardware Components (static curriculum metadata)
   app.get('/api/components', (_req: Request, res: Response) => {
     res.json({
       components: HARDWARE_COMPONENTS,
@@ -84,159 +99,19 @@ async function startServer() {
       res.status(404).json({ error: `Hardware component '${id}' not found.` });
       return;
     }
-    recordRecentComponent(component.id);
     res.json({ component });
   });
 
-  // 2. Topics
+  // 2. Topics (static curriculum metadata)
   app.get('/api/topics', (_req: Request, res: Response) => {
-    const progress = getProgressList();
-    const statusMap = new Map(progress.map((p) => [p.topic_id, p.completion_status]));
     const topics = LEARNING_TOPICS.map((t) => ({
       ...t,
-      completionStatus: statusMap.get(t.id) ?? 'not_started',
+      completionStatus: 'not_started' as const,
     }));
     res.json({ topics });
   });
 
-  // 3. Dashboard Overview
-  app.get('/api/dashboard', (_req: Request, res: Response) => {
-    const user = getUser();
-    const progressRecords = getProgressList();
-    const quizHistory = getQuizHistory();
-    const assembly = getAssemblyProgress();
-    const recentRows = getRecentComponentIds(undefined, 5);
-    const chatHistory = getChatHistory();
-
-    const stats = computeLearningStats({
-      totalComponents: HARDWARE_COMPONENTS.length,
-      totalTopics: LEARNING_TOPICS.length,
-      progressRecords,
-      quizResults: quizHistory,
-      assemblyCompletedSteps: assembly.completedSteps.length,
-      activityTimestamps: [
-        ...recentRows.map((r) => r.viewed_at),
-        ...chatHistory.map((c) => c.created_at),
-        assembly.completedSteps.length > 0 ? assembly.updatedAt : '',
-      ].filter(Boolean),
-    });
-
-    const recentComponents = recentRows
-      .map((r) => {
-        const comp = getComponentById(r.component_id);
-        return comp ? { id: comp.id, name: comp.shortName, category: comp.category, viewedAt: r.viewed_at } : null;
-      })
-      .filter(Boolean);
-
-    const statusMap = new Map(progressRecords.map((p) => [p.topic_id, p.completion_status]));
-    const recommendedTopics = LEARNING_TOPICS.map((t) => ({
-      ...t,
-      completionStatus: statusMap.get(t.id) ?? 'not_started',
-    }))
-      .sort((a, b) => {
-        const weight = (s: string) => (s === 'in_progress' ? 0 : s === 'not_started' ? 1 : 2);
-        return weight(a.completionStatus) - weight(b.completionStatus);
-      })
-      .slice(0, 4);
-
-    res.json({
-      user,
-      stats,
-      recentComponents,
-      recommendedTopics,
-      quizHistory,
-      progressRecords,
-      assembly,
-      isSampleDataLoaded: getIsSampleDataLoaded(),
-      aiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
-    });
-  });
-
-  // 4. Learning Progress
-  app.get('/api/progress', (_req: Request, res: Response) => {
-    const progressRecords = getProgressList();
-    const quizHistory = getQuizHistory();
-    const assembly = getAssemblyProgress();
-    const recentRows = getRecentComponentIds(undefined, 8);
-    const stats = computeLearningStats({
-      totalComponents: HARDWARE_COMPONENTS.length,
-      totalTopics: LEARNING_TOPICS.length,
-      progressRecords,
-      quizResults: quizHistory,
-      assemblyCompletedSteps: assembly.completedSteps.length,
-      activityTimestamps: [
-        ...recentRows.map((r) => r.viewed_at),
-        assembly.completedSteps.length > 0 ? assembly.updatedAt : '',
-      ].filter(Boolean),
-    });
-
-    res.json({
-      stats,
-      progressRecords,
-      quizHistory,
-      assembly,
-      recentComponents: recentRows,
-      topics: LEARNING_TOPICS,
-      isSampleDataLoaded: getIsSampleDataLoaded(),
-    });
-  });
-
-  app.post('/api/progress', (req: Request, res: Response) => {
-    const { topicId, completionStatus, componentId } = req.body ?? {};
-
-    if (typeof componentId === 'string' && getComponentById(componentId)) {
-      recordRecentComponent(componentId);
-    }
-
-    if (typeof topicId === 'string') {
-      const validTopic = LEARNING_TOPICS.some((t) => t.id === topicId);
-      const validStatus =
-        completionStatus === 'not_started' ||
-        completionStatus === 'in_progress' ||
-        completionStatus === 'completed';
-
-      if (!validTopic) {
-        res.status(400).json({ error: 'Invalid topicId provided.' });
-        return;
-      }
-      if (!validStatus) {
-        res.status(400).json({ error: 'completionStatus must be not_started, in_progress, or completed.' });
-        return;
-      }
-
-      const updated = upsertTopicProgress(topicId, completionStatus);
-      res.status(200).json({ progress: updated });
-      return;
-    }
-
-    if (typeof componentId === 'string' && getComponentById(componentId)) {
-      res.status(200).json({ recordedComponent: componentId });
-      return;
-    }
-
-    res.status(400).json({ error: 'Provide a valid topicId + completionStatus, or a valid componentId.' });
-  });
-
-  // 5. Assembly Progress
-  app.get('/api/assembly/progress', (_req: Request, res: Response) => {
-    res.json(getAssemblyProgress());
-  });
-
-  app.post('/api/assembly/progress', (req: Request, res: Response) => {
-    const { completedSteps } = req.body ?? {};
-    if (!Array.isArray(completedSteps)) {
-      res.status(400).json({ error: 'completedSteps must be an array of step numbers (1-8).' });
-      return;
-    }
-    const numericSteps = completedSteps
-      .map((n) => Number(n))
-      .filter((n) => Number.isInteger(n) && n >= 1 && n <= 8);
-
-    const saved = saveAssemblyProgress(numericSteps);
-    res.status(200).json(saved);
-  });
-
-  // 6. Quiz Generation & Submission
+  // 3. Quiz Generation (server-side Gemini AI proxy)
   app.post('/api/ai/generate-quiz', async (req: Request, res: Response) => {
     const { topic = 'All Topics', difficulty = 'Beginner', count = 5 } = req.body ?? {};
     const validDifficulties = ['Beginner', 'Intermediate', 'Advanced'];
@@ -254,47 +129,7 @@ async function startServer() {
     res.json(result);
   });
 
-  app.post('/api/quiz/submit', (req: Request, res: Response) => {
-    const { topic, difficulty = 'Beginner', score, totalQuestions } = req.body ?? {};
-    const numScore = Number(score);
-    const numTotal = Number(totalQuestions);
-
-    if (typeof topic !== 'string' || !topic.trim()) {
-      res.status(400).json({ error: 'Quiz topic is required.' });
-      return;
-    }
-    if (!Number.isInteger(numTotal) || numTotal < 1 || numTotal > 50) {
-      res.status(400).json({ error: 'totalQuestions must be an integer between 1 and 50.' });
-      return;
-    }
-    if (!Number.isInteger(numScore) || numScore < 0 || numScore > numTotal) {
-      res.status(400).json({ error: 'score must be an integer between 0 and totalQuestions.' });
-      return;
-    }
-
-    const saved = saveQuizResult({
-      topic: topic.trim().slice(0, 80),
-      difficulty: String(difficulty).slice(0, 24),
-      score: numScore,
-      totalQuestions: numTotal,
-    });
-    res.status(201).json({ result: saved });
-  });
-
-  app.get('/api/quiz/history', (_req: Request, res: Response) => {
-    res.json({ history: getQuizHistory() });
-  });
-
-  // 7. AI Hardware Tutor Chat & Explain
-  app.get('/api/ai/chat/history', (_req: Request, res: Response) => {
-    res.json({ history: getChatHistory() });
-  });
-
-  app.delete('/api/ai/chat/history', (_req: Request, res: Response) => {
-    clearChatHistory();
-    res.json({ cleared: true });
-  });
-
+  // 4. AI Hardware Tutor Chat & Explain (server-side Gemini AI proxy)
   app.post('/api/ai/chat', async (req: Request, res: Response) => {
     const { question, contextComponent, history } = req.body ?? {};
     if (typeof question !== 'string' || !question.trim()) {
@@ -351,16 +186,15 @@ async function startServer() {
     res.json(result);
   });
 
-  // 8. Demo Sample Data Helpers (Explicitly user-triggered, never silently fabricated)
-  app.post('/api/demo/load-sample', (_req: Request, res: Response) => {
-    loadSampleDemoProgress();
-    res.json({ loaded: true });
-  });
-
-  app.post('/api/demo/reset', (_req: Request, res: Response) => {
-    resetUserProgress();
-    res.json({ reset: true });
-  });
+  // Legacy SQLite endpoints respond cleanly without blocking server startup
+  app.use(
+    ['/api/user', '/api/dashboard', '/api/progress', '/api/assembly', '/api/quiz', '/api/ai/chat/history', '/api/demo'],
+    (_req: Request, res: Response) => {
+      res.status(410).json({
+        error: 'User data storage has moved to Firebase Cloud Firestore.',
+      });
+    },
+  );
 
   // Serve Frontend (Vite middleware in dev, dist/ in production)
   if (!IS_PROD) {

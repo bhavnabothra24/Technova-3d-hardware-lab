@@ -14,6 +14,7 @@ import {
   MessageSquare,
   Pencil,
   Search,
+  ShieldCheck,
   UserPlus,
   Wrench,
   X,
@@ -46,10 +47,12 @@ import { AiTutorPage } from './pages/AiTutorPage';
 import { QuizPage } from './pages/QuizPage';
 import { ProgressPage } from './pages/ProgressPage';
 import { AboutPage } from './pages/AboutPage';
+import { AdminLogsPage } from './pages/AdminLogsPage';
 import { EditProfileModal } from './components/EditProfileModal';
 import { GoogleSignInButton } from './components/GoogleSignInButton';
 import { AuthModal } from './components/AuthModal';
 import { getAuthProviderType, type AuthFormMode } from './utils/authErrors';
+import { recordActivityEvent, recordPageView } from './services/analyticsDb';
 
 const NAV_ITEMS: Array<{
   id: NavSection;
@@ -69,6 +72,7 @@ const NAV_ITEMS: Array<{
 export default function App() {
   const {
     user,
+    isAdmin,
     authReady,
     signingIn,
     authError,
@@ -142,6 +146,20 @@ export default function App() {
       clearAuthError();
     }
   }, [isVerifiedUser, clearAuthError]);
+
+  // Privacy-safe page view & visitor session tracking (throttled)
+  useEffect(() => {
+    if (!authReady) return;
+    if (activeSection === 'admin' && !isAdmin) return;
+    void recordPageView(activeSection, user);
+  }, [authReady, activeSection, user, isAdmin]);
+
+  // Redirect away from protected admin view if user signs out or lacks admin privileges
+  useEffect(() => {
+    if (authReady && activeSection === 'admin' && !isAdmin) {
+      setActiveSection('home');
+    }
+  }, [authReady, activeSection, isAdmin]);
 
   // Close popovers on outside click
   useEffect(() => {
@@ -287,6 +305,12 @@ export default function App() {
   };
 
   const trackComponentView = (id: ComponentId) => {
+    void recordActivityEvent({
+      action: 'component_explored',
+      route: activeSection,
+      user,
+      componentId: id,
+    });
     if (!isVerifiedUser || !user) return;
     void recordComponentViewInDb(user.uid, id)
       .then(() => refreshDashboard())
@@ -319,6 +343,11 @@ export default function App() {
     setPendingTutorPrompt(prompt);
     setActiveSection('tutor');
     setMobileMenuOpen(false);
+    void recordActivityEvent({
+      action: 'ai_tutor_prompt',
+      route: 'tutor',
+      user,
+    });
   };
 
   const handleUpdateTopicStatus = async (
@@ -327,12 +356,24 @@ export default function App() {
   ) => {
     if (!requireAuth('update topic progress')) return;
     await upsertTopicProgressInDb(user!.uid, topicId, status);
+    void recordActivityEvent({
+      action: 'topic_studied',
+      route: activeSection,
+      user,
+      topicId,
+    });
     await refreshDashboard();
   };
 
   const handleSaveAssembly = async (nextSteps: number[]) => {
     if (!requireAuth('save assembly progress')) return;
     await saveAssemblyProgressInDb(user!.uid, nextSteps);
+    void recordActivityEvent({
+      action: 'assembly_step',
+      route: 'assembly',
+      user,
+      topicId: 'topic-assembly',
+    });
     await refreshDashboard();
   };
 
@@ -344,6 +385,11 @@ export default function App() {
   ) => {
     if (!requireAuth('save quiz results')) return;
     await saveQuizResultInDb(user!.uid, { topic, difficulty, score, totalQuestions, isDemo: false });
+    void recordActivityEvent({
+      action: 'quiz_completed',
+      route: 'quizzes',
+      user,
+    });
     await refreshDashboard();
   };
 
@@ -392,7 +438,14 @@ export default function App() {
     }
   };
 
-  const activeNavTitle = NAV_ITEMS.find((n) => n.id === activeSection)?.label ?? 'TECHNOVA';
+  const visibleNavItems = useMemo(
+    () =>
+      isAdmin
+        ? [...NAV_ITEMS, { id: 'admin' as NavSection, label: 'Admin / Activity Logs', icon: ShieldCheck }]
+        : NAV_ITEMS,
+    [isAdmin],
+  );
+  const activeNavTitle = visibleNavItems.find((n) => n.id === activeSection)?.label ?? 'TECHNOVA';
   const activeBanner = authError || syncNotice;
 
   return (
@@ -440,7 +493,7 @@ export default function App() {
 
         {/* Nav Links */}
         <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
             return (
@@ -872,6 +925,13 @@ export default function App() {
               initialPrompt={pendingTutorPrompt}
               onConsumeInitialPrompt={() => setPendingTutorPrompt(null)}
               aiConfigured={dashboard?.aiConfigured ?? aiConfigured}
+              onPromptSubmitted={() => {
+                void recordActivityEvent({
+                  action: 'ai_tutor_prompt',
+                  route: 'tutor',
+                  user,
+                });
+              }}
             />
           )}
 
@@ -895,6 +955,10 @@ export default function App() {
           )}
 
           {activeSection === 'about' && <AboutPage onNavigate={handleNavigate} />}
+
+          {activeSection === 'admin' && (
+            <AdminLogsPage isAdmin={isAdmin} userEmail={user?.email} />
+          )}
         </main>
       </div>
 
